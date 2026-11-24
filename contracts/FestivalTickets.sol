@@ -15,22 +15,36 @@ struct TicketType {
     Batch[] batches;
 }
 
+struct Ticket {
+    uint256 typeId;
+    uint256 faceValue;
+    bool used;
+}
+
 contract FestivalTickets is ERC721, Ownable {
     error InvalidTimeRange();
     error InvalidBps();
     error InvalidWalletLimit();
     error SalesAlreadyStarted();
+    error SalesClosed();
+    error InvalidPrice();
     error ArrayLengthMismatch();
     error NoBatches();
     error ZeroPrice();
     error ZeroQuantity();
     error PricesNotIncreasing();
+    error InvalidTicketType();
+    error SoldOut();
+    error WalletLimitExceeded();
 
     event TicketTypeAdded(uint256 indexed typeId, string name);
+    event TicketPurchased(address indexed buyer, uint256 indexed tokenId, uint256 typeId, uint256 batchIndex, uint256 price);
 
     mapping(uint256 => TicketType) private ticketTypes;
+    mapping(uint256 => Ticket) private tickets;
+    mapping(address => uint256) public purchasedCount; // só compras primárias
     uint256 public typeCount;
-    uint256 public totalMinted; // o buy() deve incrementar
+    uint256 public totalMinted; // o buy() incrementa; o primeiro tokenId é 1
 
     string public eventName;
     uint256 public immutable startTime;
@@ -80,5 +94,39 @@ contract FestivalTickets is ERC721, Ownable {
         }
 
         emit TicketTypeAdded(typeId, name);
+    }
+
+    function getTicketAvailability(
+        uint256 typeId
+    ) public view returns (uint256 batchIndex, uint256 price, uint256 remainingTickets) {
+        if (typeId >= typeCount) revert InvalidTicketType();
+        TicketType storage ticketType = ticketTypes[typeId];
+        for (uint256 i = 0; i < ticketType.batches.length; i++) {
+            Batch storage batch = ticketType.batches[i];
+            if (batch.ticketsSold < batch.ticketCount) {
+                return (i, batch.ticketPrice, batch.ticketCount - batch.ticketsSold);
+            }
+        }
+        revert SoldOut();
+    }
+
+    function buy(
+        uint256 typeId
+    ) external payable {
+        // Checks
+        if (block.timestamp >= startTime) revert SalesClosed();
+        (uint256 batchIndex, uint256 price, ) = getTicketAvailability(typeId);
+        if (msg.value != price) revert InvalidPrice();
+        if (purchasedCount[msg.sender] >= walletLimit) revert WalletLimitExceeded();
+
+        // Effects
+        uint256 tokenId = ++totalMinted;
+        ticketTypes[typeId].batches[batchIndex].ticketsSold++;
+        purchasedCount[msg.sender]++;
+        tickets[tokenId] = Ticket(typeId, price, false);
+
+        // Interactions
+        _safeMint(msg.sender, tokenId);
+        emit TicketPurchased(msg.sender, tokenId, typeId, batchIndex, price);
     }
 }
