@@ -36,13 +36,20 @@ contract FestivalTickets is ERC721, Ownable {
     error InvalidTicketType();
     error SoldOut();
     error WalletLimitExceeded();
+    error TicketAlreadyUsed();
+    error NotTicketOwner();
+    error PriceAboveCap();
+    error NotListed();
 
     event TicketTypeAdded(uint256 indexed typeId, string name);
     event TicketPurchased(address indexed buyer, uint256 indexed tokenId, uint256 typeId, uint256 batchIndex, uint256 price);
+    event TicketListed(uint256 indexed tokenId, address indexed seller, uint256 price);
+    event ListingCancelled(uint256 indexed tokenId);
 
     mapping(uint256 => TicketType) private ticketTypes;
     mapping(uint256 => Ticket) private tickets;
     mapping(address => uint256) public purchasedCount; // só compras primárias
+    mapping(uint256 => uint256) public listingPrice; // tokenId => preço de revenda (0 = sem listagem)
     uint256 public typeCount;
     uint256 public totalMinted; // o buy() incrementa; o primeiro tokenId é 1
 

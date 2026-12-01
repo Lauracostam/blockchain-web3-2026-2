@@ -278,4 +278,311 @@ describe('FestivalTickets', function () {
       ).to.be.revertedWithCustomError(festival, 'SalesAlreadyStarted');
     });
   });
+
+  describe('transferência direta', function () {
+    const price = ethers.parseEther('0.1');
+
+    // Tipo com 20 ingressos num lote só. walletLimit = 4.
+    async function deployWithTickets() {
+      const now = await time.latest();
+      const festival = await deploy(now + 3600, now + 7200);
+      await festival.addTicketType('Pista', [price], [20]);
+      const [, buyer, other, third] = await ethers.getSigners();
+      return { festival, buyer, other, third };
+    }
+
+    it('permite o dono transferir o ingresso (transferFrom)', async function () {
+      const { festival, buyer, other } = await deployWithTickets();
+      await festival.connect(buyer).buy(0, { value: price });
+
+      await festival.connect(buyer).transferFrom(buyer.address, other.address, 1);
+
+      expect(await festival.ownerOf(1)).to.equal(other.address);
+      expect(await festival.balanceOf(buyer.address)).to.equal(0n);
+      expect(await festival.balanceOf(other.address)).to.equal(1n);
+      // o contador de compras primárias não acompanha a transferência
+      expect(await festival.purchasedCount(buyer.address)).to.equal(1n);
+      expect(await festival.purchasedCount(other.address)).to.equal(0n);
+    });
+
+    it('permite safeTransferFrom e transferência por um operador aprovado', async function () {
+      const { festival, buyer, other, third } = await deployWithTickets();
+      await festival.connect(buyer).buy(0, { value: price });
+      await festival.connect(buyer).buy(0, { value: price });
+
+      await festival
+        .connect(buyer)
+        ['safeTransferFrom(address,address,uint256)'](buyer.address, other.address, 1);
+      expect(await festival.ownerOf(1)).to.equal(other.address);
+
+      await festival.connect(buyer).approve(third.address, 2);
+      await festival.connect(third).transferFrom(buyer.address, other.address, 2);
+      expect(await festival.ownerOf(2)).to.equal(other.address);
+    });
+
+    it('reverte se o destinatário já está no limite da carteira', async function () {
+      const { festival, buyer, other } = await deployWithTickets();
+      await festival.connect(buyer).buy(0, { value: price }); // token 1
+      for (let i = 0; i < 4; i++) {
+        await festival.connect(other).buy(0, { value: price }); // tokens 2 a 5
+      }
+
+      await expect(
+        festival.connect(buyer).transferFrom(buyer.address, other.address, 1),
+      ).to.be.revertedWithCustomError(festival, 'WalletLimitExceeded');
+    });
+
+    it('aceita a transferência quando o destinatário está um abaixo do limite', async function () {
+      const { festival, buyer, other } = await deployWithTickets();
+      await festival.connect(buyer).buy(0, { value: price }); // token 1
+      for (let i = 0; i < 3; i++) {
+        await festival.connect(other).buy(0, { value: price }); // tokens 2 a 4
+      }
+
+      await festival.connect(buyer).transferFrom(buyer.address, other.address, 1);
+
+      expect(await festival.balanceOf(other.address)).to.equal(4n);
+    });
+
+    it('reverte a compra de quem já chegou ao limite recebendo transferências', async function () {
+      const { festival, buyer, other } = await deployWithTickets();
+      for (let i = 0; i < 4; i++) {
+        await festival.connect(buyer).buy(0, { value: price }); // tokens 1 a 4
+        await festival.connect(buyer).transferFrom(buyer.address, other.address, i + 1);
+      }
+      // other tem 4 ingressos e 0 compras primárias, mas já está no limite
+      expect(await festival.purchasedCount(other.address)).to.equal(0n);
+
+      await expect(
+        festival.connect(other).buy(0, { value: price }),
+      ).to.be.revertedWithCustomError(festival, 'WalletLimitExceeded');
+    });
+
+    // TODO: ingresso usado não pode ser transferido (TicketAlreadyUsed).
+    // Só é testável depois que o checkIn() existir.
+  });
+
+  describe('listForResale', function () {
+    const face = ethers.parseEther('0.1');
+    const cap = ethers.parseEther('0.12'); // 120% do valor de face (resaleCap = 12000)
+
+    async function deployWithTicket() {
+      const now = await time.latest();
+      const festival = await deploy(now + 3600, now + 7200);
+      await festival.addTicketType('Pista', [face], [10]);
+      const [, seller, other] = await ethers.getSigners();
+      await festival.connect(seller).buy(0, { value: face }); // token 1
+      return { festival, seller, other };
+    }
+
+    it('lista o ingresso, emite o evento e o token continua com o dono', async function () {
+      const { festival, seller } = await deployWithTicket();
+
+      await expect(festival.connect(seller).listForResale(1, cap))
+        .to.emit(festival, 'TicketListed')
+        .withArgs(1, seller.address, cap);
+
+      expect(await festival.listingPrice(1)).to.equal(cap);
+      expect(await festival.ownerOf(1)).to.equal(seller.address);
+    });
+
+    it('aceita exatamente o teto e recusa 1 wei acima', async function () {
+      const { festival, seller } = await deployWithTicket();
+
+      await expect(
+        festival.connect(seller).listForResale(1, cap + 1n),
+      ).to.be.revertedWithCustomError(festival, 'PriceAboveCap');
+      await festival.connect(seller).listForResale(1, cap);
+      expect(await festival.listingPrice(1)).to.equal(cap);
+    });
+
+    it('reverte se o preço for zero', async function () {
+      const { festival, seller } = await deployWithTicket();
+
+      await expect(festival.connect(seller).listForResale(1, 0)).to.be.revertedWithCustomError(
+        festival,
+        'ZeroPrice',
+      );
+    });
+
+    it('reverte se quem lista não for o dono', async function () {
+      const { festival, other } = await deployWithTicket();
+
+      await expect(festival.connect(other).listForResale(1, face)).to.be.revertedWithCustomError(
+        festival,
+        'NotTicketOwner',
+      );
+    });
+
+    it('reverte se o token não existir', async function () {
+      const { festival, seller } = await deployWithTicket();
+
+      await expect(festival.connect(seller).listForResale(2, face)).to.be.revertedWithCustomError(
+        festival,
+        'ERC721NonexistentToken',
+      );
+    });
+
+    it('reverte depois do início do evento', async function () {
+      const { festival, seller } = await deployWithTicket();
+      await time.increaseTo(await festival.startTime());
+
+      await expect(festival.connect(seller).listForResale(1, face)).to.be.revertedWithCustomError(
+        festival,
+        'SalesClosed',
+      );
+    });
+
+    it('listar de novo substitui o preço (uma só listagem por token)', async function () {
+      const { festival, seller } = await deployWithTicket();
+
+      await festival.connect(seller).listForResale(1, cap);
+      await festival.connect(seller).listForResale(1, face);
+
+      expect(await festival.listingPrice(1)).to.equal(face);
+    });
+
+    // TODO: ingresso usado não pode ser listado (TicketAlreadyUsed). Depende do checkIn().
+
+    describe('cancelListing e limpeza na transferência', function () {
+      it('o dono cancela: zera o preço e emite o evento', async function () {
+        const { festival, seller } = await deployWithTicket();
+        await festival.connect(seller).listForResale(1, cap);
+
+        await expect(festival.connect(seller).cancelListing(1))
+          .to.emit(festival, 'ListingCancelled')
+          .withArgs(1);
+
+        expect(await festival.listingPrice(1)).to.equal(0n);
+      });
+
+      it('reverte se quem cancela não for o dono', async function () {
+        const { festival, seller, other } = await deployWithTicket();
+        await festival.connect(seller).listForResale(1, cap);
+
+        await expect(festival.connect(other).cancelListing(1)).to.be.revertedWithCustomError(
+          festival,
+          'NotTicketOwner',
+        );
+        expect(await festival.listingPrice(1)).to.equal(cap);
+      });
+
+      it('reverte se o ingresso não estiver listado', async function () {
+        const { festival, seller } = await deployWithTicket();
+
+        await expect(festival.connect(seller).cancelListing(1)).to.be.revertedWithCustomError(
+          festival,
+          'NotListed',
+        );
+      });
+
+      it('transferir um ingresso listado apaga a listagem', async function () {
+        const { festival, seller, other } = await deployWithTicket();
+        await festival.connect(seller).listForResale(1, cap);
+
+        await festival.connect(seller).transferFrom(seller.address, other.address, 1);
+
+        expect(await festival.listingPrice(1)).to.equal(0n);
+        await expect(festival.connect(other).cancelListing(1)).to.be.revertedWithCustomError(
+          festival,
+          'NotListed',
+        );
+      });
+
+      it('a transferência de um ingresso não apaga a listagem de outro', async function () {
+        const { festival, seller, other } = await deployWithTicket();
+        await festival.connect(seller).buy(0, { value: face }); // token 2
+        await festival.connect(seller).listForResale(1, cap);
+        await festival.connect(seller).listForResale(2, cap);
+
+        await festival.connect(seller).transferFrom(seller.address, other.address, 1);
+
+        expect(await festival.listingPrice(1)).to.equal(0n);
+        expect(await festival.listingPrice(2)).to.equal(cap);
+      });
+    });
+  });
+
+  describe('getTicketType e getTicket', function () {
+    const price1 = ethers.parseEther('0.1');
+    const price2 = ethers.parseEther('0.2');
+    const price3 = ethers.parseEther('0.5');
+
+    // Pista (tipo 0): 2 lotes. Camarote (tipo 1): 1 lote.
+    async function deployWithTypes() {
+      const now = await time.latest();
+      const festival = await deploy(now + 3600, now + 7200);
+      await festival.addTicketType('Pista', [price1, price2], [5, 3]);
+      await festival.addTicketType('Camarote', [price3], [2]);
+      const [, buyer] = await ethers.getSigners();
+      return { festival, buyer };
+    }
+
+    it('getTicketType devolve nome e lotes do tipo', async function () {
+      const { festival } = await deployWithTypes();
+
+      const [name, batches] = await festival.getTicketType(0);
+
+      expect(name).to.equal('Pista');
+      expect(batches.length).to.equal(2);
+      expect(batches[0].ticketPrice).to.equal(price1);
+      expect(batches[0].ticketCount).to.equal(5n);
+      expect(batches[0].ticketsSold).to.equal(0n);
+      expect(batches[1].ticketPrice).to.equal(price2);
+      expect(batches[1].ticketCount).to.equal(3n);
+    });
+
+    it('getTicketType respeita o typeId e mostra os vendidos', async function () {
+      const { festival, buyer } = await deployWithTypes();
+      await festival.connect(buyer).buy(1, { value: price3 });
+
+      const [name, batches] = await festival.getTicketType(1);
+
+      expect(name).to.equal('Camarote');
+      expect(batches.length).to.equal(1);
+      expect(batches[0].ticketsSold).to.equal(1n);
+      // o outro tipo não foi afetado
+      const [, pistaBatches] = await festival.getTicketType(0);
+      expect(pistaBatches[0].ticketsSold).to.equal(0n);
+    });
+
+    it('getTicketType reverte se o tipo não existir', async function () {
+      const { festival } = await deployWithTypes();
+
+      await expect(festival.getTicketType(2)).to.be.revertedWithCustomError(
+        festival,
+        'InvalidTicketType',
+      );
+    });
+
+    it('getTicket devolve tipo, valor de face e usado', async function () {
+      const { festival, buyer } = await deployWithTypes();
+      await festival.connect(buyer).buy(0, { value: price1 }); // token 1
+      await festival.connect(buyer).buy(1, { value: price3 }); // token 2
+
+      const [typeId1, face1, used1] = await festival.getTicket(1);
+      const [typeId2, face2, used2] = await festival.getTicket(2);
+
+      expect(typeId1).to.equal(0n);
+      expect(face1).to.equal(price1);
+      expect(used1).to.equal(false);
+      expect(typeId2).to.equal(1n);
+      expect(face2).to.equal(price3);
+      expect(used2).to.equal(false);
+    });
+
+    it('getTicket reverte para token inexistente (0 ou não mintado)', async function () {
+      const { festival, buyer } = await deployWithTypes();
+      await festival.connect(buyer).buy(0, { value: price1 }); // só o token 1 existe
+
+      await expect(festival.getTicket(0)).to.be.revertedWithCustomError(
+        festival,
+        'ERC721NonexistentToken',
+      );
+      await expect(festival.getTicket(2)).to.be.revertedWithCustomError(
+        festival,
+        'ERC721NonexistentToken',
+      );
+    });
+  });
 });
