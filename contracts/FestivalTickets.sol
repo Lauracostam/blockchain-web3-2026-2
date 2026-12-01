@@ -136,4 +136,66 @@ contract FestivalTickets is ERC721, Ownable {
         _safeMint(msg.sender, tokenId);
         emit TicketPurchased(msg.sender, tokenId, typeId, batchIndex, price);
     }
+
+    // devolve nome e lotes de um tipo (preços, quantidades e vendidos)
+    function getTicketType(
+        uint256 typeId
+    ) external view returns (string memory name, Batch[] memory batches) {
+        if (typeId >= typeCount) revert InvalidTicketType();
+        TicketType storage ticketType = ticketTypes[typeId];
+        return (ticketType.name, ticketType.batches);
+    }
+
+    // devolve typeId, faceValue e usado de um ticket (reverte se o token não existir)
+    function getTicket(
+        uint256 tokenId
+    ) external view returns (uint256 typeId, uint256 faceValue, bool used) {
+        _requireOwned(tokenId);
+        Ticket storage ticket = tickets[tokenId];
+        return (ticket.typeId, ticket.faceValue, ticket.used);
+    }
+
+    // lista o ingresso para revenda (o token continua com o dono até alguém comprar)
+    function listForResale(uint256 tokenId, uint256 price) external {
+        if (block.timestamp >= startTime) revert SalesClosed();
+        if (ownerOf(tokenId) != msg.sender) revert NotTicketOwner();
+        Ticket storage ticket = tickets[tokenId];
+        if (ticket.used) revert TicketAlreadyUsed();
+        if (price == 0) revert ZeroPrice();
+        if (price > (ticket.faceValue * resaleCap) / 10000) revert PriceAboveCap();
+
+        listingPrice[tokenId] = price;
+        emit TicketListed(tokenId, msg.sender, price);
+    }
+
+    // remove a listagem de revenda (só o dono)
+    function cancelListing(uint256 tokenId) external {
+        if (ownerOf(tokenId) != msg.sender) revert NotTicketOwner();
+        if (listingPrice[tokenId] == 0) revert NotListed();
+
+        delete listingPrice[tokenId];
+        emit ListingCancelled(tokenId);
+    }
+
+    // Todo mint, transferência e burn passam por aqui (OpenZeppelin v5).
+    function _update(
+        address to,
+        uint256 tokenId,
+        address auth
+    ) internal override returns (address) {
+        address from = _ownerOf(tokenId);
+
+        // quem recebe (compra, transferência ou revenda) não pode passar do limite
+        if (to != address(0) && balanceOf(to) >= walletLimit) revert WalletLimitExceeded();
+
+        // transferência entre carteiras: ingresso já usado não pode circular
+        if (from != address(0) && to != address(0) && tickets[tokenId].used) {
+            revert TicketAlreadyUsed();
+        }
+
+        // o ingresso muda de dono (ou é queimado): a listagem antiga não pode sobreviver
+        if (from != address(0)) delete listingPrice[tokenId];
+
+        return super._update(to, tokenId, auth);
+    }
 }
