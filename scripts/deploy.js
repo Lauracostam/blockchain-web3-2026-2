@@ -45,6 +45,9 @@ async function main() {
     if (!process.env[type.uriVar]) {
       throw new Error(`${type.uriVar} vazio no .env. Publique a imagem em /api/prepare e cole o metadataUri.`);
     }
+    if (!process.env[type.uriVar].startsWith('ipfs://')) {
+      throw new Error(`${type.uriVar} deve começar com ipfs:// (o contrato recusa outro formato).`);
+    }
   }
 
   const chainId = Number((await ethers.provider.getNetwork()).chainId);
