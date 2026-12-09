@@ -78,6 +78,11 @@ async function main() {
     console.log(`Tipo criado: ${type.name} | preços ${type.prices.join(', ')} ETH | lotes ${type.quantities.join(', ')}`);
   }
 
+  // Portaria: STAFF_ADDRESS do .env; se vazio, o próprio produtor faz o check-in na demo.
+  const staffAddress = process.env.STAFF_ADDRESS || deployer.address;
+  await (await festival.setStaff(staffAddress, true)).wait();
+  console.log('Portaria autorizada:', staffAddress);
+
   // O front lê estas variáveis (via generate-config) para saber em qual rede falar.
   updateEnvVar('CONTRACT_ADDRESS', address);
   updateEnvVar('HARDHAT_LOCAL_CHAIN_ID', String(chainId));
