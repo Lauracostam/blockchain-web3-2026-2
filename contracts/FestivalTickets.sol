@@ -41,6 +41,8 @@ contract FestivalTickets is ERC721, Ownable {
     error NotTicketOwner();
     error PriceAboveCap();
     error NotListed();
+    error NothingToClaim();
+    error TransferFailed();
     error EmptyMetadataURI();
     error EmptyIpfsURI();
     error UnsupportedMetadataScheme();
@@ -49,11 +51,15 @@ contract FestivalTickets is ERC721, Ownable {
     event TicketPurchased(address indexed buyer, uint256 indexed tokenId, uint256 typeId, uint256 batchIndex, uint256 price);
     event TicketListed(uint256 indexed tokenId, address indexed seller, uint256 price);
     event ListingCancelled(uint256 indexed tokenId);
+    event TicketResold(uint256 indexed tokenId, address indexed seller, address indexed buyer, uint256 price);
+    event Claimed(address indexed account, uint256 amount);
 
     mapping(uint256 => TicketType) private ticketTypes;
     mapping(uint256 => Ticket) private tickets;
     mapping(address => uint256) public purchasedCount; // só compras primárias
     mapping(uint256 => uint256) public listingPrice; // tokenId => preço de revenda (0 = sem listagem)
+    mapping(address => uint256) public claimable; // saldo a sacar por vendedor (pull payment)
+    uint256 public organizerBalance; // vendas primárias + comissões; saque do produtor vem depois do evento
     uint256 public typeCount;
     uint256 public totalMinted; // o buy() incrementa; o primeiro tokenId é 1
 
@@ -137,6 +143,7 @@ contract FestivalTickets is ERC721, Ownable {
         uint256 tokenId = ++totalMinted;
         ticketTypes[typeId].batches[batchIndex].ticketsSold++;
         purchasedCount[msg.sender]++;
+        organizerBalance += price;
         tickets[tokenId] = Ticket(typeId, price, false);
 
         // Interactions
@@ -188,6 +195,38 @@ contract FestivalTickets is ERC721, Ownable {
 
         delete listingPrice[tokenId];
         emit ListingCancelled(tokenId);
+    }
+
+    // compra um ingresso listado: comissão para o produtor, resto fica para o vendedor sacar (claim)
+    function buyResale(uint256 tokenId) external payable {
+        // Checks
+        if (block.timestamp >= startTime) revert SalesClosed();
+        uint256 price = listingPrice[tokenId];
+        if (price == 0) revert NotListed();
+        if (msg.value != price) revert InvalidPrice();
+
+        // lê o vendedor ANTES de transferir (depois da transferência o ownerOf já é o comprador)
+        address seller = ownerOf(tokenId);
+        uint256 fee = (price * commission) / 10000;
+
+        // Effects (a transferência também apaga a listagem, via _update)
+        organizerBalance += fee;
+        claimable[seller] += price - fee;
+        _transfer(seller, msg.sender, tokenId);
+
+        emit TicketResold(tokenId, seller, msg.sender, price);
+    }
+
+    // o vendedor saca o que tem a receber (pull payment)
+    function claim() external {
+        uint256 amount = claimable[msg.sender];
+        if (amount == 0) revert NothingToClaim();
+
+        claimable[msg.sender] = 0; // zera ANTES de enviar (anti-reentrância)
+        (bool ok, ) = msg.sender.call{value: amount}("");
+        if (!ok) revert TransferFailed();
+
+        emit Claimed(msg.sender, amount);
     }
 
     // aceita somente "ipfs://" seguido de conteúdo (mesma regra do AulaNFT do professor)

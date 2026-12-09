@@ -663,4 +663,104 @@ describe('FestivalTickets', function () {
       );
     });
   });
+
+  describe('buyResale e claim', function () {
+    const face = ethers.parseEther('0.1');
+    const price = ethers.parseEther('0.12'); // listado no teto
+    const fee = ethers.parseEther('0.012'); // 10% de comissão
+    const net = ethers.parseEther('0.108'); // o que o vendedor recebe
+
+    async function deployListed() {
+      const now = await time.latest();
+      const festival = await deploy(now + 3600, now + 7200);
+      await festival.addTicketType('Pista', URI, [face], [10]);
+      const [, seller, buyer, other] = await ethers.getSigners();
+      await festival.connect(seller).buy(0, { value: face }); // token 1
+      await festival.connect(seller).listForResale(1, price);
+      return { festival, seller, buyer, other, now };
+    }
+
+    it('transfere o ingresso, divide comissão e saldo do vendedor e emite o evento', async function () {
+      const { festival, seller, buyer } = await deployListed();
+
+      await expect(festival.connect(buyer).buyResale(1, { value: price }))
+        .to.emit(festival, 'TicketResold')
+        .withArgs(1, seller.address, buyer.address, price);
+
+      expect(await festival.ownerOf(1)).to.equal(buyer.address);
+      expect(await festival.claimable(seller.address)).to.equal(net);
+      expect(await festival.organizerBalance()).to.equal(face + fee);
+      expect(await festival.listingPrice(1)).to.equal(0);
+      // contrato guarda exatamente o que deve (produtor + vendedor)
+      expect(await ethers.provider.getBalance(festival.target)).to.equal(face + price);
+    });
+
+    it('não conta a revenda no purchasedCount do comprador', async function () {
+      const { festival, buyer } = await deployListed();
+      await festival.connect(buyer).buyResale(1, { value: price });
+      expect(await festival.purchasedCount(buyer.address)).to.equal(0);
+    });
+
+    it('reverte se o ingresso não estiver listado', async function () {
+      const { festival, buyer } = await deployListed();
+      await festival.connect(buyer).buyResale(1, { value: price });
+      // a listagem foi apagada na compra: ninguém compra de novo
+      await expect(
+        festival.connect(buyer).buyResale(1, { value: price }),
+      ).to.be.revertedWithCustomError(festival, 'NotListed');
+    });
+
+    it('reverte se o valor enviado for diferente do preço listado', async function () {
+      const { festival, buyer } = await deployListed();
+      await expect(
+        festival.connect(buyer).buyResale(1, { value: price - 1n }),
+      ).to.be.revertedWithCustomError(festival, 'InvalidPrice');
+      await expect(
+        festival.connect(buyer).buyResale(1, { value: price + 1n }),
+      ).to.be.revertedWithCustomError(festival, 'InvalidPrice');
+    });
+
+    it('reverte com SalesClosed depois do início do evento', async function () {
+      const { festival, buyer, now } = await deployListed();
+      await time.increaseTo(now + 3600);
+      await expect(
+        festival.connect(buyer).buyResale(1, { value: price }),
+      ).to.be.revertedWithCustomError(festival, 'SalesClosed');
+    });
+
+    it('claim paga o vendedor e zera o saldo', async function () {
+      const { festival, seller, buyer } = await deployListed();
+      await festival.connect(buyer).buyResale(1, { value: price });
+
+      await expect(festival.connect(seller).claim())
+        .to.emit(festival, 'Claimed')
+        .withArgs(seller.address, net);
+      expect(await festival.claimable(seller.address)).to.equal(0);
+    });
+
+    it('claim entrega o valor ao vendedor', async function () {
+      const { festival, seller, buyer } = await deployListed();
+      await festival.connect(buyer).buyResale(1, { value: price });
+
+      await expect(festival.connect(seller).claim()).to.changeEtherBalances(
+        [seller, festival],
+        [net, -net],
+      );
+    });
+
+    it('claim reverte sem saldo e não deixa sacar duas vezes', async function () {
+      const { festival, seller, buyer, other } = await deployListed();
+      await expect(festival.connect(other).claim()).to.be.revertedWithCustomError(
+        festival,
+        'NothingToClaim',
+      );
+
+      await festival.connect(buyer).buyResale(1, { value: price });
+      await festival.connect(seller).claim();
+      await expect(festival.connect(seller).claim()).to.be.revertedWithCustomError(
+        festival,
+        'NothingToClaim',
+      );
+    });
+  });
 });
