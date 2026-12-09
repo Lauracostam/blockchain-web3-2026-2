@@ -3,56 +3,72 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Hello Web3</title>
+    <title>Festival Tickets</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <main class="card">
-      <h1>🚀 Hello Web3</h1>
-      <p class="hint">Hardhat local · MetaMask · ethers.js v5</p>
+    <header class="top">
+      <div>
+        <h1 id="event-name">Festival Tickets</h1>
+        <p id="event-info" class="hint">Carregando evento...</p>
+      </div>
+      <div class="wallet">
+        <button type="button" id="btn-connect">Conectar carteira</button>
+        <p id="wallet" class="hint"></p>
+        <button type="button" class="btn-secondary" id="btn-network" hidden>Trocar de rede</button>
+      </div>
+    </header>
 
-      <section class="actions">
-        <button type="button" id="btn-connect">Connect Wallet</button>
-        <p id="wallet" class="output" aria-live="polite"></p>
+    <p id="status" class="status" aria-live="polite"></p>
+
+    <main>
+      <section class="card">
+        <h2>1. Comprar ingresso</h2>
+        <p class="hint">Compra primária ao preço do lote atual. Fechada quando o evento começa.</p>
+        <div id="types" class="grid"></div>
       </section>
 
-      <section id="section-site-network" class="actions" hidden>
-        <p class="actions-label">
-          Fluxo alternativo: o site chama <code>wallet_switchEthereumChain</code> (EIP-3326) e, se a
-          rede não existir, <code>wallet_addEthereumChain</code> (EIP-3085).
-        </p>
-        <button type="button" class="btn-secondary" id="btn-add-network">
-          Adicionar ou mudar para Hardhat local
-        </button>
-        <p id="network-status" class="output" aria-live="polite"></p>
+      <section class="card">
+        <h2>2. Meus ingressos</h2>
+        <div id="my-tickets" class="grid"></div>
       </section>
 
-      <section class="actions">
-        <button type="button" id="btn-message" disabled>Get Message</button>
-        <p id="message" class="output" aria-live="polite"></p>
-      </section>
-
-      <section class="actions">
-        <label class="field-label" for="input-stored-data">Valor para set(uint)</label>
-        <input
-          id="input-stored-data"
-          class="field-input"
-          type="number"
-          min="0"
-          step="1"
-          placeholder="Ex.: 42"
-          disabled
-        />
-        <div class="button-group">
-          <button type="button" id="btn-set-data" disabled>Set</button>
-          <button type="button" class="btn-secondary" id="btn-get-data" disabled>Get</button>
+      <section class="card">
+        <h2>3. Marketplace (revenda)</h2>
+        <div class="claim-row">
+          <span id="claimable"></span>
+          <button type="button" id="btn-claim" disabled>Sacar saldo de vendas</button>
         </div>
-        <p id="stored-data" class="output" aria-live="polite"></p>
+        <div id="market" class="grid"></div>
+      </section>
+
+      <section class="card" id="section-staff" hidden>
+        <h2>4a. Portaria (check-in)</h2>
+        <p class="hint">Abre 6 h antes do início e fecha no fim do evento. Cada ingresso entra uma vez.</p>
+        <div class="row">
+          <input id="checkin-id" type="number" min="1" step="1" placeholder="tokenId" />
+          <button type="button" class="btn-secondary" id="btn-lookup">Consultar</button>
+          <button type="button" id="btn-checkin">Fazer check-in</button>
+        </div>
+        <p id="checkin-info" class="hint"></p>
+      </section>
+
+      <section class="card" id="section-owner" hidden>
+        <h2>4b. Painel do produtor</h2>
+        <div class="row">
+          <input id="staff-address" type="text" placeholder="0x... (endereço da portaria)" />
+          <button type="button" id="btn-staff-add">Autorizar</button>
+          <button type="button" class="btn-secondary" id="btn-staff-remove">Revogar</button>
+        </div>
+        <div class="claim-row">
+          <span id="organizer-balance"></span>
+          <button type="button" id="btn-withdraw" disabled>Sacar (após o fim do evento)</button>
+        </div>
       </section>
     </main>
 
-    <!-- Local (mesma origem): evita CDN bloqueada e global `ethers` faltar com SES/MetaMask -->
-    <script src="vendor/ethers.umd.min.js"></script>
+    <script src="vendor/ethers6.umd.min.js"></script>
+    <script src="config.js"></script>
     <script src="app.js"></script>
   </body>
 </html>

@@ -1,471 +1,415 @@
 /**
- * Substitua pelo endereço exibido após:
- *   npx hardhat run scripts/deploy.js --network localhost
- *
- * Feature flag (query): `?showHardhatNetwork=1` (ou `true` / `yes`) exibe a seção do botão
- * “Adicionar ou mudar para Hardhat local” (EIP-3326 / EIP-3085). Sem o parâmetro, fica oculta.
+ * Front do FestivalTickets (ethers v6 + MetaMask).
+ * Leituras: JsonRpcProvider (rpcUrl do config.js). Escritas: signer da MetaMask.
+ * Configuração gerada por `npm run generate-config` (window.APP_CONFIG).
  */
+const { ethers } = window;
+const CFG = window.APP_CONFIG;
+const TEN_K = 10000n;
+const CHECKIN_OPENS_BEFORE = 6 * 3600;
 
-// require('dotenv').config();
-// dotenv.config();
+const readProvider = new ethers.JsonRpcProvider(CFG.rpcUrl, CFG.chainId, { staticNetwork: true });
+const readContract = new ethers.Contract(CFG.contractAddress, CFG.abi, readProvider);
+const iface = new ethers.Interface(CFG.abi);
 
-const CONTRACT_ADDRESS = '0x5FbDB2315678afecb367f032d93F642f64180aa3';
+let signer = null;
+let account = null;
+let writeContract = null;
+let state = null; // foto do contrato na última atualização
+const metaCache = new Map(); // metadataURI -> { name, description, imageUrl }
 
-/** Deve coincidir com hardhat.config.js → networks.localhost.chainId */
-const HARDHAT_LOCAL_CHAIN_ID = 31337;
+// ---------- utilidades ----------
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const eth = (wei) => `${ethers.formatEther(wei)} ETH`;
+const short = (a) => `${a.slice(0, 6)}...${a.slice(-4)}`;
+const same = (a, b) => a && b && a.toLowerCase() === b.toLowerCase();
+const fmtDate = (s) => new Date(Number(s) * 1000).toLocaleString('pt-BR');
 
-/** MetaMask / provedores às vezes devolvem `number`, `bigint`, hex ou BigNumber do ethers. */
-function normalizeChainId(chainId) {
-  if (chainId == null) return NaN;
-  if (typeof chainId === 'number' && Number.isFinite(chainId)) return chainId;
-  if (typeof chainId === 'bigint') return Number(chainId);
-  if (typeof chainId === 'string') {
-    const s = chainId.trim();
-    if (s.startsWith('0x') || s.startsWith('0X')) return parseInt(s, 16);
-    const n = parseInt(s, 10);
-    return Number.isFinite(n) ? n : NaN;
+// monta elementos sem innerHTML (nomes e URIs vêm de fora: evita injeção de HTML)
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === 'class') node.className = v;
+    else if (k === 'onclick') node.addEventListener('click', v);
+    else if (v !== undefined && v !== null) node[k] = v;
   }
-  if (typeof chainId.toNumber === 'function') return chainId.toNumber();
-  const n = Number(chainId);
-  return Number.isFinite(n) ? n : NaN;
+  for (const c of children) node.append(c);
+  return node;
 }
 
-function isQueryFlagEnabled(paramName) {
-  const raw = new URLSearchParams(window.location.search).get(paramName);
-  if (raw == null || raw === '') return false;
-  return ['1', 'true', 'yes', 'on'].includes(String(raw).trim().toLowerCase());
+function setStatus(text, kind = 'info') {
+  const box = $('status');
+  box.textContent = text;
+  box.className = `status ${kind}`;
 }
 
-/** MetaMask + outras carteiras: usa `providers[]` quando existir (EIP-5749). */
-function getInjectableProvider() {
-  const { ethereum } = window;
-  if (!ethereum) return null;
-  const list = ethereum.providers;
-  if (Array.isArray(list) && list.length > 0) {
-    return list.find((p) => p.isMetaMask) ?? list[0];
-  }
-  return ethereum;
-}
-
-const ABI = [
-  {
-    inputs: [],
-    name: 'getMessage',
-    outputs: [
-      {
-        internalType: 'string',
-        name: '',
-        type: 'string',
-      },
-    ],
-    stateMutability: 'pure',
-    type: 'function',
-  },
-  {
-    inputs: [],
-    name: 'get',
-    outputs: [
-      {
-        internalType: 'uint256',
-        name: '',
-        type: 'uint256',
-      },
-    ],
-    stateMutability: 'view',
-    type: 'function',
-  },
-  {
-    inputs: [
-      {
-        internalType: 'uint256',
-        name: 'x',
-        type: 'uint256',
-      },
-    ],
-    name: 'set',
-    outputs: [],
-    stateMutability: 'nonpayable',
-    type: 'function',
-  },
-];
-
-let provider;
-let signer;
-let contract;
-
-function setMessageUi(text) {
-  document.getElementById('message').innerText = text;
-}
-
-function setWalletUi(text) {
-  document.getElementById('wallet').innerText = text;
-}
-
-function setGetMessageEnabled(on) {
-  document.getElementById('btn-message').disabled = !on;
-}
-
-function setStorageActionsEnabled(on) {
-  document.getElementById('input-stored-data').disabled = !on;
-  document.getElementById('btn-set-data').disabled = !on;
-  document.getElementById('btn-get-data').disabled = !on;
-}
-
-function setStoredDataUi(text) {
-  document.getElementById('stored-data').innerText = text;
-}
-
-/** Mensagem para o aluno/usuário (códigos EIP-1193 / MetaMask). */
-function friendlyWalletError(err) {
-  const code = err?.code;
-  const n = Number(code);
-  const msg = (err?.message || '').toLowerCase();
-
-  // https://eips.ethereum.org/EIPS/eip-1193#provider-errors
-  if (n === 4001) {
-    return (
-      'A conexão foi recusada ou você fechou o aviso da MetaMask.\n\n' +
-      'Abra a extensão, crie ou importe uma carteira se ainda não tiver, e clique em Conectar de novo — ' +
-      'quando a MetaMask pedir permissão para este site, escolha Conectar.'
-    );
-  }
-  if (n === 4100) {
-    return 'A carteira não autorizou esta ação. Desbloqueie a MetaMask e tente novamente.';
-  }
-  if (code === -32002 || msg.includes('already pending')) {
-    return 'Já existe um pedido pendente na MetaMask. Abra a extensão, aceite ou cancele, e tente de novo.';
-  }
-
-  const raw = err?.message || err?.reason;
-  if (raw) {
-    return `Não foi possível conectar. Detalhe: ${raw}`;
-  }
-  return 'Não foi possível conectar à carteira. Tente novamente.';
-}
-
-/** Erros de leitura de contrato (ethers v5 CALL_EXCEPTION, etc.). */
-function friendlyCallError(err) {
-  const code = err?.code;
-  const data = err?.data;
-  const emptyRevert = code === 'CALL_EXCEPTION' && (!data || data === '0x');
-  if (emptyRevert) {
-    return (
-      'A leitura de getMessage() falhou.\n\n' +
-      'Quem costuma causar isso (revert sem dados):\n' +
-      '• MetaMask em outra rede — selecione Hardhat local (chain 31337, RPC 127.0.0.1:8545).\n' +
-      '• Nó parado — rode `npm run chain` antes do deploy e de usar o app.\n' +
-      '• Estado zerado — se você reiniciou `hardhat node`, faça `npm run deploy:local` de novo e ' +
-      'copie o novo endereço para CONTRACT_ADDRESS em app.js.\n' +
-      '• Endereço errado — CONTRACT_ADDRESS precisa ser o que o deploy imprimiu na mesma sessão de nó.'
-    );
-  }
-  if (code === 'CALL_EXCEPTION') {
-    return `Chamada ao contrato falhou: ${err.reason || err.message || 'CALL_EXCEPTION'}`;
-  }
-  if (code === 'NETWORK_ERROR' || (err?.message || '').includes('network')) {
-    return 'Erro de rede. Confira se o nó Hardhat está rodando e se a MetaMask aponta para 127.0.0.1:8545.';
-  }
-  return err?.message || err?.reason || String(err);
-}
-
-/** Rede local do `npx hardhat node` — alinhada ao hardhat.config.js (chainId 31337). */
-const HARDHAT_LOCAL_CHAIN = {
-  chainId: '0x7a69',
-  chainName: 'Hardhat Local',
-  nativeCurrency: {
-    name: 'Ether',
-    symbol: 'ETH',
-    decimals: 18,
-  },
-  rpcUrls: ['http://127.0.0.1:8545'],
+const ERRORS = {
+  InvalidPrice: 'O valor enviado não bate com o preço.',
+  SalesClosed: 'Compra e revenda fecham quando o evento começa.',
+  SoldOut: 'Ingressos esgotados para este tipo.',
+  WalletLimitExceeded: 'Limite de ingressos por carteira atingido.',
+  NotTicketOwner: 'Você não é o dono deste ingresso.',
+  TicketAlreadyUsed: 'Este ingresso já foi usado.',
+  PriceAboveCap: 'Preço acima do teto de revenda.',
+  ZeroPrice: 'O preço não pode ser zero.',
+  NotListed: 'Este ingresso não está à venda.',
+  NothingToClaim: 'Não há saldo para sacar.',
+  NothingToWithdraw: 'Não há saldo para sacar.',
+  EventNotEnded: 'O saque só libera depois do fim do evento.',
+  NotStaff: 'Esta conta não é da portaria.',
+  CheckInClosed: 'Fora da janela de check-in.',
+  OwnableUnauthorizedAccount: 'Só o produtor pode fazer isso.',
+  ERC721NonexistentToken: 'Esse ingresso não existe.',
 };
 
-function setNetworkStatusUi(text) {
-  const el = document.getElementById('network-status');
-  if (el) el.innerText = text;
+function friendlyError(e) {
+  if (e?.code === 'ACTION_REJECTED' || e?.code === 4001) return 'Você recusou a ação na MetaMask.';
+  let name = e?.revert?.name;
+  if (!name && e?.data) {
+    try {
+      name = iface.parseError(e.data)?.name;
+    } catch (_) {}
+  }
+  if (name) return ERRORS[name] || `O contrato recusou: ${name}.`;
+  return e?.shortMessage || e?.message || String(e);
 }
 
-/**
- * EIP-3085 / EIP-3326: pedir à carteira para mudar ou cadastrar a rede (fluxo “pelo site”).
- * Não substituir adicionar rede manualmente nas configurações — é o outro jeito de demonstrar.
- */
-async function addHardhatNetworkViaSite() {
-  const ethereum = getInjectableProvider();
-  if (!ethereum || typeof ethereum.request !== 'function') {
-    alert(
-      'Instale a MetaMask (ou carteira compatível) e abra esta página em um navegador com a extensão.'
-    );
-    return;
+function txLink(hash) {
+  return CFG.chainId === 11155111 ? `https://sepolia.etherscan.io/tx/${hash}` : null;
+}
+
+// executa uma escrita: pede assinatura, espera confirmar e atualiza a tela
+async function send(label, action) {
+  if (!writeContract) return setStatus('Conecte a carteira primeiro.', 'error');
+  try {
+    setStatus(`${label}: confirme na MetaMask...`);
+    const tx = await action(writeContract);
+    setStatus(`${label}: aguardando confirmação (${short(tx.hash)})...`);
+    await tx.wait();
+    const link = txLink(tx.hash);
+    setStatus(`${label}: confirmado.${link ? ` ${link}` : ''}`, 'ok');
+    await sleep(CFG.chainId === 11155111 ? 2000 : 0); // o RPC público pode atrasar 1 bloco
+    await refresh();
+  } catch (e) {
+    setStatus(`${label}: ${friendlyError(e)}`, 'error');
+  }
+}
+
+// ---------- metadados (IPFS) ----------
+function gatewayUrl(ipfsUri) {
+  return `${CFG.ipfsGatewayUrl}/ipfs/${ipfsUri.replace('ipfs://', '')}`;
+}
+
+async function loadMeta(metadataURI) {
+  if (metaCache.has(metadataURI)) return metaCache.get(metadataURI);
+  let meta = { name: '', description: '', imageUrl: null };
+  try {
+    const json = await (await fetch(gatewayUrl(metadataURI))).json();
+    meta = {
+      name: json.name || '',
+      description: json.description || '',
+      imageUrl: json.image ? gatewayUrl(json.image) : null,
+    };
+  } catch (_) {
+    // sem gateway local no ar, o ingresso aparece sem imagem
+  }
+  metaCache.set(metadataURI, meta);
+  return meta;
+}
+
+function image(meta) {
+  return meta.imageUrl
+    ? el('img', { src: meta.imageUrl, alt: meta.name || 'Ingresso', class: 'ticket-img' })
+    : el('div', { class: 'ticket-img placeholder' }, 'sem imagem (IPFS local fora do ar)');
+}
+
+// ---------- leitura do contrato ----------
+async function loadState() {
+  const [eventName, startTime, endTime, resaleCap, commission, walletLimit, typeCount, totalMinted, owner, block] =
+    await Promise.all([
+      readContract.eventName(),
+      readContract.startTime(),
+      readContract.endTime(),
+      readContract.resaleCap(),
+      readContract.commission(),
+      readContract.walletLimit(),
+      readContract.typeCount(),
+      readContract.totalMinted(),
+      readContract.owner(),
+      readProvider.getBlock('latest'),
+    ]);
+
+  const types = [];
+  for (let i = 0n; i < typeCount; i++) {
+    const [name, batches, metadataURI] = await readContract.getTicketType(i);
+    let price = null;
+    let remaining = 0n;
+    try {
+      const [, p, r] = await readContract.getTicketAvailability(i);
+      price = p;
+      remaining = r;
+    } catch (_) {} // SoldOut
+    types.push({ id: i, name, batches, metadataURI, price, remaining, meta: await loadMeta(metadataURI) });
   }
 
-  try {
-    await ethereum.request({
-      method: 'wallet_switchEthereumChain',
-      params: [{ chainId: HARDHAT_LOCAL_CHAIN.chainId }],
+  const tickets = [];
+  for (let id = 1n; id <= totalMinted; id++) {
+    const [ticketOwner, info, listing, uri] = await Promise.all([
+      readContract.ownerOf(id),
+      readContract.getTicket(id),
+      readContract.listingPrice(id),
+      readContract.tokenURI(id),
+    ]);
+    tickets.push({
+      id,
+      owner: ticketOwner,
+      typeId: info[0],
+      faceValue: info[1],
+      used: info[2],
+      listing,
+      meta: await loadMeta(uri),
+      typeName: types[Number(info[0])]?.name ?? '',
     });
-    setNetworkStatusUi('Rede Hardhat local (chain 31337) selecionada na MetaMask.');
-  } catch (err) {
-    const code = err?.code;
-    const isNotAdded = code === 4902 || code === '4902';
-    if (isNotAdded) {
-      try {
-        await ethereum.request({
-          method: 'wallet_addEthereumChain',
-          params: [HARDHAT_LOCAL_CHAIN],
-        });
-        setNetworkStatusUi(
-          'Rede cadastrada pela MetaMask (pedido deste site). Confira o nome e o RPC; depois use Conectar carteira.'
-        );
-      } catch (addErr) {
-        console.error(addErr);
-        const label = friendlyWalletError(addErr);
-        setNetworkStatusUi(label.split('\n\n')[0]);
-        alert(label);
-      }
-      return;
-    }
-    console.error(err);
-    const label = friendlyWalletError(err);
-    setNetworkStatusUi(label.split('\n\n')[0]);
-    alert(label);
+  }
+
+  let claimable = 0n;
+  let isStaff = false;
+  let purchased = 0n;
+  if (account) {
+    [claimable, isStaff, purchased] = await Promise.all([
+      readContract.claimable(account),
+      readContract.isStaff(account),
+      readContract.purchasedCount(account),
+    ]);
+  }
+  const organizerBalance = await readContract.organizerBalance();
+
+  return {
+    eventName, startTime, endTime, resaleCap, commission, walletLimit, owner, now: BigInt(block.timestamp),
+    types, tickets, claimable, isStaff, purchased, organizerBalance,
+  };
+}
+
+// ---------- telas ----------
+function renderHeader() {
+  const s = state;
+  $('event-name').textContent = s.eventName;
+  const salesOpen = s.now < s.startTime;
+  const checkinOpen = s.now >= s.startTime - BigInt(CHECKIN_OPENS_BEFORE) && s.now <= s.endTime;
+  const ended = s.now > s.endTime;
+  const phase = ended ? 'Encerrado' : salesOpen ? 'Compra e revenda abertas' : 'Evento em andamento';
+  $('event-info').textContent =
+    `${phase} · início ${fmtDate(s.startTime)} · fim ${fmtDate(s.endTime)} · ` +
+    `check-in ${checkinOpen ? 'aberto' : 'fechado'} · limite ${s.walletLimit} por carteira · ` +
+    `teto de revenda ${Number(s.resaleCap) / 100}% · comissão ${Number(s.commission) / 100}%`;
+
+  const roles = [];
+  if (same(account, s.owner)) roles.push('produtor');
+  if (s.isStaff) roles.push('portaria');
+  $('wallet').textContent = account ? `${short(account)}${roles.length ? ` (${roles.join(', ')})` : ''}` : '';
+  $('btn-connect').textContent = account ? 'Conectado' : 'Conectar carteira';
+  $('btn-connect').disabled = !!account;
+}
+
+function renderTypes() {
+  const box = $('types');
+  box.replaceChildren();
+  const salesOpen = state.now < state.startTime;
+  for (const t of state.types) {
+    const soldOut = t.price === null;
+    const buy = el('button', {
+      textContent: soldOut ? 'Esgotado' : `Comprar por ${eth(t.price)}`,
+      disabled: soldOut || !salesOpen || !account,
+      onclick: () => send(`Comprar ${t.name}`, (c) => c.buy(t.id, { value: t.price })),
+    });
+    const batches = t.batches.map((b, i) => `lote ${i + 1}: ${eth(b.ticketPrice)} (${b.ticketsSold}/${b.ticketCount})`);
+    box.append(
+      el('div', { class: 'item' }, image(t.meta), el('h3', {}, t.name), el('p', { class: 'hint' }, batches.join(' · ')),
+        el('p', { class: 'hint' }, soldOut ? '' : `restam ${t.remaining} no lote atual`), buy),
+    );
   }
 }
 
-async function connectWallet() {
-  if (typeof ethers === 'undefined') {
-    const msg =
-      'ethers.js não carregou. Confira na aba Network se vendor/ethers.umd.min.js retorna 200 (arquivo local na pasta frontend/vendor).';
-    console.error(msg);
-    setWalletUi(msg);
-    alert(msg);
-    return;
-  }
+function ticketCard(t, extra) {
+  const status = t.used ? 'Usado' : t.listing > 0n ? `À venda por ${eth(t.listing)}` : 'Ativo';
+  return el('div', { class: `item${t.used ? ' used' : ''}` }, image(t.meta),
+    el('h3', {}, `#${t.id} ${t.typeName}`),
+    el('p', { class: 'hint' }, `valor de face ${eth(t.faceValue)} · ${status}`),
+    ...extra);
+}
 
-  const ethereum = getInjectableProvider();
-  if (!ethereum || typeof ethereum.request !== 'function') {
-    alert(
-      'Instale a MetaMask (ou carteira compatível) e abra esta página em um navegador com a extensão.'
-    );
-    return;
-  }
+function renderMyTickets() {
+  const box = $('my-tickets');
+  box.replaceChildren();
+  if (!account) return box.append(el('p', { class: 'hint' }, 'Conecte a carteira para ver seus ingressos.'));
+  const mine = state.tickets.filter((t) => same(t.owner, account));
+  if (!mine.length) return box.append(el('p', { class: 'hint' }, 'Você ainda não tem ingressos.'));
 
-  try {
-    await ethereum.request({ method: 'eth_requestAccounts' });
-    provider = new ethers.providers.Web3Provider(ethereum);
-    signer = provider.getSigner();
-
-    const address = await signer.getAddress();
-    const { chainId } = await provider.getNetwork();
-    const chainIdNum = normalizeChainId(chainId);
-    const chainOk = chainIdNum === HARDHAT_LOCAL_CHAIN_ID;
-    setWalletUi(
-      `Connected: ${address}\n` +
-        `Chain ID: ${chainIdNum}${
-          chainOk
-            ? ' (Hardhat local)'
-            : ` — esperado ${HARDHAT_LOCAL_CHAIN_ID} para o contrato desta aula`
-        }`
-    );
-
-    if (!ethers.utils.isAddress(CONTRACT_ADDRESS)) {
-      setGetMessageEnabled(false);
-      setStorageActionsEnabled(false);
-      setMessageUi('Defina CONTRACT_ADDRESS em app.js após o deploy.');
-      alert('Configure CONTRACT_ADDRESS em frontend/app.js com o endereço do contrato deployado.');
-      return;
-    }
-
-    contract = new ethers.Contract(CONTRACT_ADDRESS, ABI, signer);
-
-    const bytecode = await provider.getCode(CONTRACT_ADDRESS);
-    if (!bytecode || bytecode === '0x') {
-      setGetMessageEnabled(false);
-      setStorageActionsEnabled(false);
-      const wrongChain = chainIdNum !== HARDHAT_LOCAL_CHAIN_ID;
-      setMessageUi(
-        wrongChain
-          ? `Nesta rede (chain ${chainIdNum}) não há contrato em ${CONTRACT_ADDRESS}. ` +
-              'Na MetaMask, mude para Hardhat (31337) com RPC http://127.0.0.1:8545 — o endereço do deploy só vale nesse nó.'
-          : `Chain ${chainIdNum} certo, mas sem bytecode em ${CONTRACT_ADDRESS}. ` +
-              'Reinicie `npm run chain`, rode `npm run deploy:local` e copie o endereço novo para CONTRACT_ADDRESS.'
+  const salesOpen = state.now < state.startTime;
+  for (const t of mine) {
+    const extra = [];
+    if (!t.used && salesOpen) {
+      const cap = (t.faceValue * state.resaleCap) / TEN_K;
+      const input = el('input', { type: 'text', value: ethers.formatEther(cap), title: `teto ${eth(cap)}` });
+      extra.push(
+        el('div', { class: 'row' }, input, el('span', { class: 'hint' }, 'ETH'),
+          el('button', {
+            textContent: 'Listar',
+            onclick: () => {
+              let price;
+              try {
+                price = ethers.parseEther(input.value.trim());
+              } catch (_) {
+                return setStatus('Preço inválido.', 'error');
+              }
+              send(`Listar #${t.id}`, (c) => c.listForResale(t.id, price));
+            },
+          })),
+        el('p', { class: 'hint' }, `teto de revenda: ${eth(cap)}`),
       );
-      return;
-    }
-
-    setGetMessageEnabled(true);
-    setStorageActionsEnabled(true);
-    setMessageUi('');
-    setStoredDataUi('');
-  } catch (err) {
-    console.error(err);
-    const label = friendlyWalletError(err);
-    setWalletUi(label.split('\n\n')[0]);
-    alert(label);
-  }
-}
-
-async function getMessage() {
-  if (!contract) {
-    alert('Conecte a carteira primeiro!');
-    return;
-  }
-
-  try {
-    const message = await contract.getMessage();
-    setMessageUi(message);
-  } catch (err) {
-    console.error(err);
-    const label = friendlyCallError(err);
-    setMessageUi(label.split('\n\n')[0]);
-    alert(label);
-  }
-}
-
-/**
- * A MetaMask soma o nonce das transações que ela já viu nesta chain 31337.
- * Reiniciar `hardhat node` zera a cadeia, mas a extensão continua no nonce antigo
- * e o nó responde "Nonce too high" (não enfileira tx com automining).
- * No nó local as contas de teste estão destrancadas: `eth_sendTransaction` direto
- * no RPC usa o nonce da cadeia, sem passar pelo cache da MetaMask.
- */
-let hardhatRpcProvider;
-
-function getHardhatRpcProvider() {
-  if (!hardhatRpcProvider) {
-    hardhatRpcProvider = new ethers.providers.StaticJsonRpcProvider(
-      HARDHAT_LOCAL_CHAIN.rpcUrls[0],
-      { chainId: HARDHAT_LOCAL_CHAIN_ID, name: 'hardhat' }
-    );
-  }
-  return hardhatRpcProvider;
-}
-
-function errorText(err) {
-  return [err?.message, err?.reason, err?.error?.message, err?.data?.message]
-    .filter(Boolean)
-    .join('\n');
-}
-
-function isUnknownHardhatAccount(err) {
-  return /unknown account/i.test(errorText(err));
-}
-
-function friendlyTxError(err) {
-  if (/nonce too high/i.test(errorText(err))) {
-    return (
-      'A MetaMask guardou um nonce de uma sessão anterior do Hardhat.\n\n' +
-      'Na extensão: Configurações → Avançado → Limpar dados de atividade e nonce. ' +
-      'Depois clique em Set de novo.'
-    );
-  }
-  return friendlyCallError(err);
-}
-
-async function sendSetViaHardhatNode(from, value) {
-  const rpc = getHardhatRpcProvider();
-  const data = contract.interface.encodeFunctionData('set', [value]);
-  const txReq = { from, to: CONTRACT_ADDRESS, data };
-  const gas = await rpc.estimateGas(txReq);
-  const hash = await rpc.send('eth_sendTransaction', [
-    {
-      from,
-      to: CONTRACT_ADDRESS,
-      data,
-      gas: ethers.utils.hexValue(gas),
-    },
-  ]);
-  setStoredDataUi(`Transação enviada: ${hash}\nAguardando confirmação...`);
-  const receipt = await rpc.waitForTransaction(hash);
-  if (!receipt || receipt.status === 0) {
-    throw new Error('A transação set() foi minerada e reverteu.');
-  }
-}
-
-async function sendSetViaWallet(value) {
-  const from = await signer.getAddress();
-  const network = await provider.getNetwork();
-  const overrides = {};
-  if (normalizeChainId(network.chainId) === HARDHAT_LOCAL_CHAIN_ID) {
-    overrides.nonce = await getHardhatRpcProvider().getTransactionCount(from, 'latest');
-  }
-  const tx = await contract.set(value, overrides);
-  setStoredDataUi(`Transação enviada: ${tx.hash}\nAguardando confirmação...`);
-  await tx.wait();
-}
-
-async function setStoredData() {
-  if (!contract) {
-    alert('Conecte a carteira primeiro!');
-    return;
-  }
-
-  const inputEl = document.getElementById('input-stored-data');
-  const rawValue = inputEl.value.trim();
-  if (rawValue === '') {
-    alert('Informe um valor inteiro para chamar set(uint).');
-    return;
-  }
-
-  if (!/^\d+$/.test(rawValue)) {
-    alert('Use apenas inteiros não negativos.');
-    return;
-  }
-
-  const setBtn = document.getElementById('btn-set-data');
-  setBtn.disabled = true;
-  try {
-    const network = await provider.getNetwork();
-    const onLocal = normalizeChainId(network.chainId) === HARDHAT_LOCAL_CHAIN_ID;
-    if (onLocal) {
-      try {
-        const from = await signer.getAddress();
-        await sendSetViaHardhatNode(from, rawValue);
-        const currentValue = await contract.get();
-        setStoredDataUi(`Valor atualizado no contrato: ${currentValue.toString()}`);
-        return;
-      } catch (err) {
-        if (!isUnknownHardhatAccount(err)) throw err;
+      if (t.listing > 0n) {
+        extra.push(el('button', { class: 'btn-secondary', textContent: 'Cancelar listagem',
+          onclick: () => send(`Cancelar #${t.id}`, (c) => c.cancelListing(t.id)) }));
       }
     }
-
-    await sendSetViaWallet(rawValue);
-    const currentValue = await contract.get();
-    setStoredDataUi(`Valor atualizado no contrato: ${currentValue.toString()}`);
-  } catch (err) {
-    console.error(err);
-    const label = friendlyTxError(err);
-    setStoredDataUi(label.split('\n\n')[0]);
-    alert(label);
-  } finally {
-    if (contract) setBtn.disabled = false;
+    box.append(ticketCard(t, extra));
   }
 }
 
-async function getStoredData() {
-  if (!contract) {
-    alert('Conecte a carteira primeiro!');
-    return;
-  }
+function renderMarket() {
+  const box = $('market');
+  box.replaceChildren();
+  $('claimable').textContent = account ? `Saldo a sacar: ${eth(state.claimable)}` : '';
+  $('btn-claim').disabled = !account || state.claimable === 0n;
 
+  const salesOpen = state.now < state.startTime;
+  const listed = state.tickets.filter((t) => t.listing > 0n && !t.used);
+  if (!listed.length) return box.append(el('p', { class: 'hint' }, 'Nenhum ingresso à venda.'));
+  for (const t of listed) {
+    const mine = same(t.owner, account);
+    const extra = [
+      mine
+        ? el('p', { class: 'hint' }, 'É seu (cancele em "Meus ingressos").')
+        : el('button', {
+            textContent: `Comprar por ${eth(t.listing)}`,
+            disabled: !account || !salesOpen,
+            onclick: () => send(`Comprar #${t.id}`, (c) => c.buyResale(t.id, { value: t.listing })),
+          }),
+    ];
+    box.append(ticketCard(t, extra));
+  }
+}
+
+function renderRoles() {
+  $('section-staff').hidden = !state.isStaff;
+  $('section-owner').hidden = !same(account, state.owner);
+  $('organizer-balance').textContent = `Saldo do produtor: ${eth(state.organizerBalance)}`;
+  $('btn-withdraw').disabled = state.now <= state.endTime || state.organizerBalance === 0n;
+}
+
+async function refresh() {
   try {
-    const value = await contract.get();
-    setStoredDataUi(`Valor atual (teste): ${value.toString()}`);
-  } catch (err) {
-    console.error(err);
-    const label = friendlyCallError(err);
-    setStoredDataUi(label.split('\n\n')[0]);
-    alert(label);
+    state = await loadState();
+    renderHeader();
+    renderTypes();
+    renderMyTickets();
+    renderMarket();
+    renderRoles();
+  } catch (e) {
+    setStatus(`Falha ao ler o contrato: ${friendlyError(e)}`, 'error');
   }
 }
 
-document.getElementById('btn-connect').addEventListener('click', connectWallet);
-document.getElementById('btn-add-network').addEventListener('click', addHardhatNetworkViaSite);
-document.getElementById('btn-message').addEventListener('click', getMessage);
-document.getElementById('btn-set-data').addEventListener('click', setStoredData);
-document.getElementById('btn-get-data').addEventListener('click', getStoredData);
-
-setStorageActionsEnabled(false);
-
-if (isQueryFlagEnabled('showHardhatNetwork')) {
-  document.getElementById('section-site-network')?.removeAttribute('hidden');
+// ---------- carteira ----------
+async function connect() {
+  if (!window.ethereum) return setStatus('MetaMask não encontrada. Instale a extensão.', 'error');
+  try {
+    const browserProvider = new ethers.BrowserProvider(window.ethereum);
+    await browserProvider.send('eth_requestAccounts', []);
+    signer = await browserProvider.getSigner();
+    account = await signer.getAddress();
+    writeContract = new ethers.Contract(CFG.contractAddress, CFG.abi, signer);
+    await checkNetwork(browserProvider);
+    setStatus('Carteira conectada.', 'ok');
+    await refresh();
+  } catch (e) {
+    setStatus(friendlyError(e), 'error');
+  }
 }
+
+async function checkNetwork(browserProvider) {
+  const net = await browserProvider.getNetwork();
+  const wrong = Number(net.chainId) !== CFG.chainId;
+  $('btn-network').hidden = !wrong;
+  if (wrong) setStatus(`A MetaMask está na rede ${net.chainId}. Troque para a rede ${CFG.chainId}.`, 'error');
+}
+
+async function switchNetwork() {
+  const chainIdHex = `0x${CFG.chainId.toString(16)}`;
+  try {
+    await window.ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: chainIdHex }] });
+  } catch (e) {
+    if (e?.code === 4902) {
+      await window.ethereum.request({
+        method: 'wallet_addEthereumChain',
+        params: [{ chainId: chainIdHex, chainName: `Rede ${CFG.chainId}`, rpcUrls: [CFG.rpcUrl],
+          nativeCurrency: { name: 'ETH', symbol: 'ETH', decimals: 18 } }],
+      });
+    } else {
+      setStatus(friendlyError(e), 'error');
+    }
+  }
+}
+
+// ---------- portaria e produtor ----------
+function checkinId() {
+  const v = $('checkin-id').value.trim();
+  return /^\d+$/.test(v) ? BigInt(v) : null;
+}
+
+async function lookup() {
+  const id = checkinId();
+  if (id === null) return ($('checkin-info').textContent = 'Informe um tokenId válido.');
+  try {
+    const [owner, info] = await Promise.all([readContract.ownerOf(id), readContract.getTicket(id)]);
+    $('checkin-info').textContent = `#${id}: dono ${short(owner)} · ${info[2] ? 'já usado' : 'válido'}`;
+  } catch (e) {
+    $('checkin-info').textContent = friendlyError(e);
+  }
+}
+
+function staffTarget() {
+  const v = $('staff-address').value.trim();
+  if (!ethers.isAddress(v)) {
+    setStatus('Endereço inválido.', 'error');
+    return null;
+  }
+  return v;
+}
+
+$('btn-connect').addEventListener('click', connect);
+$('btn-network').addEventListener('click', switchNetwork);
+$('btn-claim').addEventListener('click', () => send('Sacar saldo', (c) => c.claim()));
+$('btn-withdraw').addEventListener('click', () => send('Saque do produtor', (c) => c.withdrawOrganizer()));
+$('btn-lookup').addEventListener('click', lookup);
+$('btn-checkin').addEventListener('click', () => {
+  const id = checkinId();
+  if (id === null) return setStatus('Informe um tokenId válido.', 'error');
+  send(`Check-in #${id}`, (c) => c.checkIn(id)).then(lookup);
+});
+$('btn-staff-add').addEventListener('click', () => {
+  const a = staffTarget();
+  if (a) send('Autorizar portaria', (c) => c.setStaff(a, true));
+});
+$('btn-staff-remove').addEventListener('click', () => {
+  const a = staffTarget();
+  if (a) send('Revogar portaria', (c) => c.setStaff(a, false));
+});
+
+if (window.ethereum) {
+  window.ethereum.on?.('accountsChanged', () => window.location.reload());
+  window.ethereum.on?.('chainChanged', () => window.location.reload());
+}
+
+refresh();

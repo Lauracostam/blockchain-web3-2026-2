@@ -30,6 +30,11 @@ app.use((req, res, next) => {
   next();
 });
 
+// ethers v6 vem do node_modules (o vendor/ethers.umd.min.js antigo é v5 e não é mais usado)
+app.get('/vendor/ethers6.umd.min.js', (req, res) => {
+  res.sendFile(path.join(__dirname, 'node_modules', 'ethers', 'dist', 'ethers.umd.min.js'));
+});
+
 app.use(express.static(path.join(__dirname, 'frontend')));
 
 app.get('/api/health', async (req, res) => {
