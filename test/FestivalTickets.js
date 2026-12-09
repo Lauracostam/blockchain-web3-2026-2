@@ -872,4 +872,76 @@ describe('FestivalTickets', function () {
       ).to.be.revertedWithCustomError(festival, 'TicketAlreadyUsed');
     });
   });
+
+  describe('withdrawOrganizer', function () {
+    const face = ethers.parseEther('0.1');
+    const price = ethers.parseEther('0.12');
+    const fee = ethers.parseEther('0.012');
+
+    async function deploySold() {
+      const now = await time.latest();
+      const end = now + 7200;
+      const festival = await deploy(now + 3600, end);
+      await festival.addTicketType('Pista', URI, [face], [10]);
+      const [owner, seller, buyer, other] = await ethers.getSigners();
+      await festival.connect(seller).buy(0, { value: face }); // token 1
+      await festival.connect(seller).listForResale(1, price);
+      await festival.connect(buyer).buyResale(1, { value: price });
+      return { festival, owner, seller, buyer, other, end };
+    }
+
+    it('o produtor saca vendas + comissão depois do fim do evento', async function () {
+      const { festival, owner, end } = await deploySold();
+      await time.increaseTo(end + 1);
+
+      await expect(festival.withdrawOrganizer())
+        .to.emit(festival, 'OrganizerWithdrawn')
+        .withArgs(owner.address, face + fee);
+      expect(await festival.organizerBalance()).to.equal(0);
+    });
+
+    it('entrega o valor ao produtor e deixa no contrato só o saldo do vendedor', async function () {
+      const { festival, owner, end } = await deploySold();
+      await time.increaseTo(end + 1);
+
+      await expect(festival.withdrawOrganizer()).to.changeEtherBalance(owner, face + fee);
+      expect(await ethers.provider.getBalance(festival.target)).to.equal(price - fee);
+    });
+
+    it('reverte antes do fim do evento', async function () {
+      const { festival } = await deploySold();
+      await expect(festival.withdrawOrganizer()).to.be.revertedWithCustomError(
+        festival,
+        'EventNotEnded',
+      );
+    });
+
+    it('reverte se quem chama não for o dono', async function () {
+      const { festival, other, end } = await deploySold();
+      await time.increaseTo(end + 1);
+      await expect(
+        festival.connect(other).withdrawOrganizer(),
+      ).to.be.revertedWithCustomError(festival, 'OwnableUnauthorizedAccount');
+    });
+
+    it('não permite sacar duas vezes', async function () {
+      const { festival, end } = await deploySold();
+      await time.increaseTo(end + 1);
+      await festival.withdrawOrganizer();
+      await expect(festival.withdrawOrganizer()).to.be.revertedWithCustomError(
+        festival,
+        'NothingToWithdraw',
+      );
+    });
+
+    it('o vendedor ainda consegue sacar depois do produtor', async function () {
+      const { festival, seller, end } = await deploySold();
+      await time.increaseTo(end + 1);
+      await festival.withdrawOrganizer();
+      await expect(festival.connect(seller).claim()).to.changeEtherBalance(
+        seller,
+        price - fee,
+      );
+    });
+  });
 });

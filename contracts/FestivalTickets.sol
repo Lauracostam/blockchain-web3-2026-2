@@ -41,6 +41,8 @@ contract FestivalTickets is ERC721, Ownable {
     error NotTicketOwner();
     error PriceAboveCap();
     error NotListed();
+    error EventNotEnded();
+    error NothingToWithdraw();
     error NotStaff();
     error CheckInClosed();
     error NothingToClaim();
@@ -55,6 +57,7 @@ contract FestivalTickets is ERC721, Ownable {
     event ListingCancelled(uint256 indexed tokenId);
     event TicketResold(uint256 indexed tokenId, address indexed seller, address indexed buyer, uint256 price);
     event Claimed(address indexed account, uint256 amount);
+    event OrganizerWithdrawn(address indexed owner, uint256 amount);
     event StaffUpdated(address indexed account, bool allowed);
     event CheckedIn(uint256 indexed tokenId, address indexed staff);
 
@@ -233,6 +236,19 @@ contract FestivalTickets is ERC721, Ownable {
         if (!ok) revert TransferFailed();
 
         emit Claimed(msg.sender, amount);
+    }
+
+    // o produtor saca vendas + comissões, só depois do fim do evento
+    function withdrawOrganizer() external onlyOwner {
+        if (block.timestamp <= endTime) revert EventNotEnded();
+        uint256 amount = organizerBalance;
+        if (amount == 0) revert NothingToWithdraw();
+
+        organizerBalance = 0; // zera ANTES de enviar (anti-reentrância)
+        (bool ok, ) = msg.sender.call{value: amount}("");
+        if (!ok) revert TransferFailed();
+
+        emit OrganizerWithdrawn(msg.sender, amount);
     }
 
     // o produtor autoriza ou revoga um endereço da portaria
