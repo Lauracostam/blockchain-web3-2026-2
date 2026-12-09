@@ -395,8 +395,6 @@ describe('FestivalTickets', function () {
       ).to.be.revertedWithCustomError(festival, 'WalletLimitExceeded');
     });
 
-    // TODO: ingresso usado não pode ser transferido (TicketAlreadyUsed).
-    // Só é testável depois que o checkIn() existir.
   });
 
   describe('listForResale', function () {
@@ -479,7 +477,6 @@ describe('FestivalTickets', function () {
       expect(await festival.listingPrice(1)).to.equal(face);
     });
 
-    // TODO: ingresso usado não pode ser listado (TicketAlreadyUsed). Depende do checkIn().
 
     describe('cancelListing e limpeza na transferência', function () {
       it('o dono cancela: zera o preço e emite o evento', async function () {
@@ -761,6 +758,118 @@ describe('FestivalTickets', function () {
         festival,
         'NothingToClaim',
       );
+    });
+  });
+
+  describe('setStaff e checkIn', function () {
+    const face = ethers.parseEther('0.1');
+
+    async function deployForCheckIn(startOffset = 3600) {
+      const now = await time.latest();
+      const festival = await deploy(now + startOffset, now + startOffset + 3600);
+      await festival.addTicketType('Pista', URI, [face], [10]);
+      const [owner, seller, staff, other] = await ethers.getSigners();
+      await festival.connect(seller).buy(0, { value: face }); // token 1
+      await festival.setStaff(staff.address, true);
+      return { festival, owner, seller, staff, other, now, start: now + startOffset };
+    }
+
+    it('o produtor autoriza e revoga a portaria', async function () {
+      const { festival, staff, other } = await deployForCheckIn();
+      await expect(festival.setStaff(other.address, true))
+        .to.emit(festival, 'StaffUpdated')
+        .withArgs(other.address, true);
+      expect(await festival.isStaff(other.address)).to.equal(true);
+
+      await festival.setStaff(staff.address, false);
+      expect(await festival.isStaff(staff.address)).to.equal(false);
+    });
+
+    it('setStaff reverte se quem chama não for o dono', async function () {
+      const { festival, other } = await deployForCheckIn();
+      await expect(
+        festival.connect(other).setStaff(other.address, true),
+      ).to.be.revertedWithCustomError(festival, 'OwnableUnauthorizedAccount');
+    });
+
+    it('a portaria faz o check-in: marca como usado e emite o evento', async function () {
+      const { festival, staff } = await deployForCheckIn();
+      await expect(festival.connect(staff).checkIn(1))
+        .to.emit(festival, 'CheckedIn')
+        .withArgs(1, staff.address);
+      const [, , used] = await festival.getTicket(1);
+      expect(used).to.equal(true);
+    });
+
+    it('reverte se quem chama não for da portaria (nem o produtor)', async function () {
+      const { festival, owner, other } = await deployForCheckIn();
+      await expect(festival.connect(other).checkIn(1)).to.be.revertedWithCustomError(
+        festival,
+        'NotStaff',
+      );
+      await expect(festival.connect(owner).checkIn(1)).to.be.revertedWithCustomError(
+        festival,
+        'NotStaff',
+      );
+    });
+
+    it('segundo check-in do mesmo ingresso reverte', async function () {
+      const { festival, staff } = await deployForCheckIn();
+      await festival.connect(staff).checkIn(1);
+      await expect(festival.connect(staff).checkIn(1)).to.be.revertedWithCustomError(
+        festival,
+        'TicketAlreadyUsed',
+      );
+    });
+
+    it('reverte para token inexistente', async function () {
+      const { festival, staff } = await deployForCheckIn();
+      await expect(festival.connect(staff).checkIn(99)).to.be.revertedWithCustomError(
+        festival,
+        'ERC721NonexistentToken',
+      );
+    });
+
+    it('reverte antes da abertura (6 h antes do início) e abre no limite', async function () {
+      const { festival, staff, start } = await deployForCheckIn(10 * 3600);
+      await expect(festival.connect(staff).checkIn(1)).to.be.revertedWithCustomError(
+        festival,
+        'CheckInClosed',
+      );
+      await time.increaseTo(start - 6 * 3600);
+      await expect(festival.connect(staff).checkIn(1)).to.emit(festival, 'CheckedIn');
+    });
+
+    it('reverte depois do fim do evento', async function () {
+      const { festival, staff, start } = await deployForCheckIn();
+      await time.increaseTo(start + 3600 + 1);
+      await expect(festival.connect(staff).checkIn(1)).to.be.revertedWithCustomError(
+        festival,
+        'CheckInClosed',
+      );
+    });
+
+    it('o check-in remove a listagem de revenda', async function () {
+      const { festival, seller, staff } = await deployForCheckIn();
+      await festival.connect(seller).listForResale(1, face);
+      await festival.connect(staff).checkIn(1);
+      expect(await festival.listingPrice(1)).to.equal(0);
+    });
+
+    it('ingresso usado não pode ser transferido', async function () {
+      const { festival, seller, staff, other } = await deployForCheckIn();
+      await festival.connect(staff).checkIn(1);
+      await expect(
+        festival.connect(seller).transferFrom(seller.address, other.address, 1),
+      ).to.be.revertedWithCustomError(festival, 'TicketAlreadyUsed');
+    });
+
+    it('ingresso usado não pode ser listado para revenda', async function () {
+      const { festival, seller, staff } = await deployForCheckIn();
+      await festival.connect(staff).checkIn(1);
+      await expect(
+        festival.connect(seller).listForResale(1, face),
+      ).to.be.revertedWithCustomError(festival, 'TicketAlreadyUsed');
     });
   });
 });

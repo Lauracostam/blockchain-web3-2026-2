@@ -41,6 +41,8 @@ contract FestivalTickets is ERC721, Ownable {
     error NotTicketOwner();
     error PriceAboveCap();
     error NotListed();
+    error NotStaff();
+    error CheckInClosed();
     error NothingToClaim();
     error TransferFailed();
     error EmptyMetadataURI();
@@ -53,11 +55,15 @@ contract FestivalTickets is ERC721, Ownable {
     event ListingCancelled(uint256 indexed tokenId);
     event TicketResold(uint256 indexed tokenId, address indexed seller, address indexed buyer, uint256 price);
     event Claimed(address indexed account, uint256 amount);
+    event StaffUpdated(address indexed account, bool allowed);
+    event CheckedIn(uint256 indexed tokenId, address indexed staff);
 
     mapping(uint256 => TicketType) private ticketTypes;
     mapping(uint256 => Ticket) private tickets;
     mapping(address => uint256) public purchasedCount; // só compras primárias
     mapping(uint256 => uint256) public listingPrice; // tokenId => preço de revenda (0 = sem listagem)
+    mapping(address => bool) public isStaff; // portaria autorizada pelo produtor
+    uint256 private constant CHECKIN_OPENS_BEFORE = 6 hours;
     mapping(address => uint256) public claimable; // saldo a sacar por vendedor (pull payment)
     uint256 public organizerBalance; // vendas primárias + comissões; saque do produtor vem depois do evento
     uint256 public typeCount;
@@ -227,6 +233,27 @@ contract FestivalTickets is ERC721, Ownable {
         if (!ok) revert TransferFailed();
 
         emit Claimed(msg.sender, amount);
+    }
+
+    // o produtor autoriza ou revoga um endereço da portaria
+    function setStaff(address account, bool allowed) external onlyOwner {
+        isStaff[account] = allowed;
+        emit StaffUpdated(account, allowed);
+    }
+
+    // a portaria marca o ingresso como usado (uma vez, dentro da janela do evento)
+    function checkIn(uint256 tokenId) external {
+        if (!isStaff[msg.sender]) revert NotStaff();
+        if (block.timestamp < startTime - CHECKIN_OPENS_BEFORE || block.timestamp > endTime) {
+            revert CheckInClosed();
+        }
+        _requireOwned(tokenId);
+        Ticket storage ticket = tickets[tokenId];
+        if (ticket.used) revert TicketAlreadyUsed();
+
+        ticket.used = true;
+        delete listingPrice[tokenId]; // ingresso usado não pode continuar à venda
+        emit CheckedIn(tokenId, msg.sender);
     }
 
     // aceita somente "ipfs://" seguido de conteúdo (mesma regra do AulaNFT do professor)
