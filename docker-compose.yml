@@ -1,0 +1,24 @@
+# Kubo local. A API (5001) e o gateway (8080) so aceitam conexoes em 127.0.0.1.
+# O volume guarda os blocos pinados entre reinicios do container.
+name: festival-tickets
+
+services:
+  kubo:
+    image: ipfs/kubo:v0.43.1
+    container_name: festival-tickets-kubo
+    ports:
+      - "127.0.0.1:5001:5001"
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - festival-tickets-ipfs:/data/ipfs
+      - ./ipfs/container-init.d:/container-init.d:ro
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "ipfs", "id"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 15s
+
+volumes:
+  festival-tickets-ipfs:

@@ -1,6 +1,6 @@
 /**
  * Le o .env e o artifact do Hardhat e grava frontend/config.js.
- * O browser recebe ABI, endereco, chain ID e RPC local.
+ * O browser recebe ABI, endereco, chain ID, RPC local e gateway IPFS.
  */
 const fs = require('fs');
 const path = require('path');
@@ -37,6 +37,7 @@ const config = {
   contractAddress: (env.CONTRACT_ADDRESS ?? '').trim(),
   chainId: Number.isFinite(parsedChainId) ? parsedChainId : 31337,
   rpcUrl: (env.LOCAL_RPC_URL ?? 'http://127.0.0.1:8545').trim(),
+  ipfsGatewayUrl: (env.IPFS_GATEWAY_URL ?? 'http://127.0.0.1:8080').trim(),
   abi,
 };
 
@@ -55,4 +56,5 @@ if (config.contractAddress) {
 }
 console.log('  chainId =', config.chainId);
 console.log('  rpcUrl =', config.rpcUrl);
+console.log('  ipfsGatewayUrl =', config.ipfsGatewayUrl);
 console.log('  abi entries =', abi.length);
