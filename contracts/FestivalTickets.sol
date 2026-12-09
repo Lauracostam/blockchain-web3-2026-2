@@ -12,6 +12,7 @@ struct Batch {
 
 struct TicketType {
     string name;
+    string metadataURI; // ipfs:// do JSON (nome, descrição e imagem) — igual para todos do tipo
     Batch[] batches;
 }
 
@@ -40,6 +41,9 @@ contract FestivalTickets is ERC721, Ownable {
     error NotTicketOwner();
     error PriceAboveCap();
     error NotListed();
+    error EmptyMetadataURI();
+    error EmptyIpfsURI();
+    error UnsupportedMetadataScheme();
 
     event TicketTypeAdded(uint256 indexed typeId, string name);
     event TicketPurchased(address indexed buyer, uint256 indexed tokenId, uint256 typeId, uint256 batchIndex, uint256 price);
@@ -82,16 +86,19 @@ contract FestivalTickets is ERC721, Ownable {
 
     function addTicketType(
         string calldata name,
+        string calldata metadataURI,
         uint256[] calldata prices,
         uint256[] calldata quantities
     ) external onlyOwner returns (uint256 typeId) {
         if (totalMinted > 0) revert SalesAlreadyStarted();
         if (prices.length != quantities.length) revert ArrayLengthMismatch();
         if (prices.length == 0) revert NoBatches();
+        _validateMetadataURI(metadataURI);
 
         typeId = typeCount++;
         TicketType storage ticketType = ticketTypes[typeId];
         ticketType.name = name;
+        ticketType.metadataURI = metadataURI;
 
         for (uint256 i = 0; i < prices.length; i++) {
             if (prices[i] == 0) revert ZeroPrice();
@@ -137,13 +144,19 @@ contract FestivalTickets is ERC721, Ownable {
         emit TicketPurchased(msg.sender, tokenId, typeId, batchIndex, price);
     }
 
-    // devolve nome e lotes de um tipo (preços, quantidades e vendidos)
+    // devolve nome, lotes (preços, quantidades e vendidos) e o URI dos metadados de um tipo
     function getTicketType(
         uint256 typeId
-    ) external view returns (string memory name, Batch[] memory batches) {
+    ) external view returns (string memory name, Batch[] memory batches, string memory metadataURI) {
         if (typeId >= typeCount) revert InvalidTicketType();
         TicketType storage ticketType = ticketTypes[typeId];
-        return (ticketType.name, ticketType.batches);
+        return (ticketType.name, ticketType.batches, ticketType.metadataURI);
+    }
+
+    // o URI é do tipo: todo ingresso do mesmo tipo aponta para o mesmo JSON/imagem
+    function tokenURI(uint256 tokenId) public view override returns (string memory) {
+        _requireOwned(tokenId);
+        return ticketTypes[tickets[tokenId].typeId].metadataURI;
     }
 
     // devolve typeId, faceValue e usado de um ticket (reverte se o token não existir)
@@ -175,6 +188,16 @@ contract FestivalTickets is ERC721, Ownable {
 
         delete listingPrice[tokenId];
         emit ListingCancelled(tokenId);
+    }
+
+    // aceita somente "ipfs://" seguido de conteúdo (mesma regra do AulaNFT do professor)
+    function _validateMetadataURI(string calldata metadataURI) private pure {
+        bytes calldata data = bytes(metadataURI);
+        if (data.length == 0) revert EmptyMetadataURI();
+        if (data.length < 7 || keccak256(data[0:7]) != keccak256("ipfs://")) {
+            revert UnsupportedMetadataScheme();
+        }
+        if (data.length == 7) revert EmptyIpfsURI();
     }
 
     // Todo mint, transferência e burn passam por aqui (OpenZeppelin v5).
