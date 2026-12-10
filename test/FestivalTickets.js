@@ -944,4 +944,34 @@ describe('FestivalTickets', function () {
       );
     });
   });
+
+  describe('reentrância no claim', function () {
+    const face = ethers.parseEther('0.1');
+    const price = ethers.parseEther('0.12');
+    const net = ethers.parseEther('0.108');
+
+    it('o vendedor-contrato não consegue sacar duas vezes dentro do claim', async function () {
+      const now = await time.latest();
+      const festival = await deploy(now + 3600, now + 7200);
+      await festival.addTicketType('Pista', URI, [face], [10]);
+      const [, , buyer, other] = await ethers.getSigners();
+
+      const attacker = await (await ethers.getContractFactory('ReentrancyAttacker')).deploy(festival.target);
+      await attacker.buyTicket(0, { value: face }); // token 1 fica com o contrato atacante
+      await attacker.listTicket(1, price);
+      await festival.connect(buyer).buyResale(1, { value: price });
+
+      // outro vendedor e outro comprador deixam dinheiro alheio no contrato (isca)
+      await festival.connect(other).buy(0, { value: face });
+
+      const before = await ethers.provider.getBalance(festival.target);
+      await attacker.attack();
+
+      expect(await attacker.attempted()).to.equal(true); // a tentativa aconteceu
+      expect(await attacker.reentrySucceeded()).to.equal(false); // e foi barrada
+      expect(await ethers.provider.getBalance(attacker.target)).to.equal(net); // recebeu uma vez só
+      expect(await ethers.provider.getBalance(festival.target)).to.equal(before - net);
+      expect(await festival.claimable(attacker.target)).to.equal(0);
+    });
+  });
 });
