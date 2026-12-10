@@ -10,6 +10,8 @@ module.exports = {
     version: '0.8.28',
     settings: { evmVersion: 'cancun' },
   },
+  // Medição de gás: REPORT_GAS=true npx hardhat test test/FestivalTickets.js
+  gasReporter: { enabled: process.env.REPORT_GAS === 'true' },
   defaultNetwork: 'hardhat',
   networks: {
     hardhat: {},

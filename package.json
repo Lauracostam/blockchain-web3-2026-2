@@ -8,6 +8,7 @@
     "deploy:local": "hardhat run scripts/deploy.js --network localhost",
     "compile": "hardhat compile",
     "clean": "hardhat clean",
+    "test": "hardhat test",
     "frontend": "npm run generate-config && node server.js",
     "frontend:dev": "browser-sync start --serveStatic frontend --port 3000 --watch --files frontend --open false",
     "generate-config": "node scripts/generate-frontend-config.js",
